@@ -1,6 +1,6 @@
 # PinnacleAFK
 
-PinnacleAFK is a PaperMC 26.3 plugin that gives players a simple `/afk` command with clear AFK indicators, a complete movement/action lock, optional automatic AFK detection, and configurable delayed damage protection.
+PinnacleAFK is a Paper plugin that gives players a simple `/afk` command with clear AFK indicators, a complete movement/action lock, optional automatic AFK detection, and configurable delayed damage protection.
 
 ## Features
 
@@ -20,8 +20,11 @@ PinnacleAFK is a PaperMC 26.3 plugin that gives players a simple `/afk` command 
 
 ## Requirements
 
-- PaperMC 26.3
-- Java 25
+- Paper 26.3 stable (minimum supported API: `26.3`).
+- Paper 26.4 compatibility is under development and experimental until stable Paper and live-player validation are complete.
+- Java 25.
+
+The same JAR is intended for both versions; no configuration migration is required for this compatibility update. CI checks compilation and tests against both APIs and starts the same packaged JAR on both server versions.
 
 ## Installation
 

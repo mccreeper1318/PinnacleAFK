@@ -3,17 +3,20 @@ plugins {
 }
 
 group = "com.pinnaclesmp"
-version = "26.3-1.2.0"
+version = "26.4-1.2.1"
 
 repositories {
     mavenCentral()
     maven("https://repo.papermc.io/repository/maven-public/")
 }
 
-dependencies {
-    compileOnly("io.papermc.paper:paper-api:26.3.build.178-stable")
+// CI also overrides this pin to compile and test against the minimum supported API.
+val paperApiVersion = providers.gradleProperty("paperApiVersion").orElse("26.4.build.65-alpha")
 
-    testImplementation("io.papermc.paper:paper-api:26.3.build.178-stable")
+dependencies {
+    compileOnly("io.papermc.paper:paper-api:${paperApiVersion.get()}")
+
+    testImplementation("io.papermc.paper:paper-api:${paperApiVersion.get()}")
     testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

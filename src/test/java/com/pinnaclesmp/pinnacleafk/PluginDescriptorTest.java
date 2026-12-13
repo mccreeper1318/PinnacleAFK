@@ -8,6 +8,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -22,6 +23,8 @@ class PluginDescriptorTest {
             YamlConfiguration pluginYml = new YamlConfiguration();
             pluginYml.load(reader);
 
+            assertEquals("26.3", pluginYml.getString("api-version"),
+                    "The minimum API version must remain compatible with Paper 26.3.");
             assertFalse(pluginYml.contains("commands.pafk.permission"));
             assertTrue(pluginYml.contains("permissions.pinnacleafk.admin"));
         }

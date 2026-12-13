@@ -4,7 +4,14 @@ All notable changes to PinnacleAFK are documented in this file.
 
 ## 26.4-1.2.1
 
+### Changed
+
+- Prepared Paper 26.4 compatibility while retaining the Paper 26.3 minimum API and Java 25 (#75).
+- Added dual-version compilation, regression tests and runtime smoke checks for the same JAR (#75).
+
 ### Dependencies
+
+- Updated the Paper API development pin to `26.4.build.65-alpha` pending a stable build (#75).
 
 - Updated Gradle wrapper from `9.8.0` to `9.9.3` (#74).
 
