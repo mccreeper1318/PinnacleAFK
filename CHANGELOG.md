@@ -2,6 +2,12 @@
 
 All notable changes to PinnacleAFK are documented in this file.
 
+## 26.4-1.2.1
+
+### Dependencies
+
+- Updated Gradle wrapper from `9.8.0` to `9.9.3` (#74).
+
 ## 26.3-1.2.0
 
 ### Changed
