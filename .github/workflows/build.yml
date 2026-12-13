@@ -53,6 +53,9 @@ jobs:
           echo "version=$PROJECT_VERSION" >> "$GITHUB_OUTPUT"
           echo "Project version: $PROJECT_VERSION"
 
+      - name: Verify Paper 26.3 compatibility
+        run: ./gradlew --no-daemon clean test -PpaperApiVersion=26.3.build.178-stable
+
       - name: Build and test plugin
         run: ./gradlew --no-daemon clean build
 
@@ -89,6 +92,9 @@ jobs:
           match = re.search(r"(?m)^\s*version:\s*['\"]?([^'\"\s]+)['\"]?\s*$", plugin_yml)
           if match is None:
               raise SystemExit("Could not read the version from plugin.yml inside the JAR.")
+          api = re.search(r"(?m)^\s*api-version:\s*['\"]?([^'\"\s]+)['\"]?\s*$", plugin_yml)
+          if api is None or api.group(1) != "26.3":
+              raise SystemExit("Expected minimum plugin API version 26.3 in the JAR.")
           print(match.group(1))
           PY
           )"
@@ -116,7 +122,15 @@ jobs:
         env:
           PAPER_VERSION: "26.3"
           PAPER_BUILD: "178"
-        run: bash scripts/smoke-test-paper.sh "${{ steps.plugin.outputs.jar }}"
+          PAPER_CHANNEL: STABLE
+        run: bash scripts/smoke-test-paper.sh "${{ steps.plugin.outputs.jar }}" build/paper-smoke-26.3
+
+      - name: Smoke test on Paper 26.4 alpha
+        env:
+          PAPER_VERSION: "26.4"
+          PAPER_BUILD: "65"
+          PAPER_CHANNEL: ALPHA
+        run: bash scripts/smoke-test-paper.sh "${{ steps.plugin.outputs.jar }}" build/paper-smoke-26.4
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
