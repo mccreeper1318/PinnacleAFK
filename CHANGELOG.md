@@ -9,6 +9,10 @@ All notable changes to PinnacleAFK are documented in this file.
 - Prepared Paper 26.4 compatibility while retaining the Paper 26.3 minimum API and Java 25 (#75).
 - Added dual-version compilation, regression tests and runtime smoke checks for the same JAR (#75).
 
+### Fixed
+
+- Raised the above-head AFK marker to prevent clipping into player heads (#77).
+
 ### Dependencies
 
 - Updated the Paper API development pin to `26.4.build.65-alpha` pending a stable build (#75).

@@ -76,7 +76,6 @@ import java.util.regex.Pattern;
 public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
     private static final String LEGACY_SHARED_AFK_TEAM_NAME = "pinnacleafk";
     private static final Pattern LEGACY_PER_PLAYER_AFK_TEAM_NAME = Pattern.compile("^pafk_[0-9a-f]{11}$");
-    private static final float AFK_MARKER_HEIGHT_OFFSET = 0.35F;
 
     private final Map<UUID, AfkState> afkPlayers = new HashMap<>();
     private final Map<UUID, Long> lastToggleNanos = new HashMap<>();
@@ -1128,9 +1127,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         TextDisplay display = player.getWorld().spawn(displayLocation, TextDisplay.class, spawnedDisplay -> {
             spawnedDisplay.text(marker);
 
-            Transformation transformation = spawnedDisplay.getTransformation();
-            transformation.getTranslation().set(0.0F, AFK_MARKER_HEIGHT_OFFSET, 0.0F);
-            spawnedDisplay.setTransformation(transformation);
+            positionAfkDisplay(spawnedDisplay);
 
             spawnedDisplay.setBillboard(Display.Billboard.CENTER);
             spawnedDisplay.setAlignment(TextDisplay.TextAlignment.CENTER);
@@ -1145,6 +1142,13 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
 
         player.addPassenger(display);
         return display;
+    }
+
+    private void positionAfkDisplay(TextDisplay display) {
+        Transformation transformation = display.getTransformation();
+        if (AfkMarkerPosition.apply(transformation)) {
+            display.setTransformation(transformation);
+        }
     }
 
     private Component afkMarker(Player player) {
@@ -1165,6 +1169,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
                 && textDisplay.getWorld().equals(player.getWorld())) {
             textDisplay.text(afkMarker(player));
             if (player.getPassengers().contains(textDisplay) || player.addPassenger(textDisplay)) {
+                positionAfkDisplay(textDisplay);
                 return;
             }
         }
