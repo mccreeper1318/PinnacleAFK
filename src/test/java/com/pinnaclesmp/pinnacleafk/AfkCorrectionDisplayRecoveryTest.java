@@ -27,6 +27,26 @@ class AfkCorrectionDisplayRecoveryTest {
     }
 
     @Test
+    void newAndRecoveredMarkersSharePositioning() throws IOException {
+        String source = Files.readString(PLUGIN_SOURCE);
+
+        int createStart = source.indexOf("private TextDisplay createAfkDisplay(Player player)");
+        int createEnd = source.indexOf("private void positionAfkDisplay(TextDisplay display)", createStart);
+        String createMethod = source.substring(createStart, createEnd);
+        assertTrue(createMethod.contains("positionAfkDisplay(spawnedDisplay);"),
+                "new markers, including replacements, must use the corrected height");
+
+        int refreshStart = source.indexOf("private void refreshAfkDisplay(Player player, AfkState state)");
+        int refreshEnd = source.indexOf("private void removeAfkDisplay(AfkState state)", refreshStart);
+        String refreshMethod = source.substring(refreshStart, refreshEnd);
+        int attached = refreshMethod.indexOf("player.getPassengers().contains(textDisplay) || player.addPassenger(textDisplay)");
+        int position = refreshMethod.indexOf("positionAfkDisplay(textDisplay);", attached);
+        assertTrue(attached >= 0 && position > attached
+                        && refreshMethod.indexOf("return;", attached) > position,
+                "reused or reattached markers must have their height restored before returning");
+    }
+
+    @Test
     void markerRefreshReusesOnlyDisplaysFromThePlayersCurrentWorld() throws IOException {
         String source = Files.readString(PLUGIN_SOURCE);
 
