@@ -39,33 +39,56 @@ class AfkCorrectionDisplayRecoveryTest {
         int refreshStart = source.indexOf("private void refreshAfkDisplay(Player player, AfkState state)");
         int refreshEnd = source.indexOf("private void removeAfkDisplay(AfkState state)", refreshStart);
         String refreshMethod = source.substring(refreshStart, refreshEnd);
-        int attached = refreshMethod.indexOf("player.getPassengers().contains(textDisplay) || player.addPassenger(textDisplay)");
-        int position = refreshMethod.indexOf("positionAfkDisplay(textDisplay);", attached);
-        assertTrue(attached >= 0 && position > attached
-                        && refreshMethod.indexOf("return;", attached) > position,
-                "reused or reattached markers must have their height restored before returning");
+        assertTrue(refreshMethod.contains("AfkDisplayRecovery.recover(existing,"),
+                "existing or replacement markers must pass the common recovery checks");
+        assertTrue(refreshMethod.contains("positionAfkDisplay(textDisplay);"),
+                "reused or reattached markers must have their height restored");
     }
 
     @Test
-    void markerRefreshReusesOnlyDisplaysFromThePlayersCurrentWorld() throws IOException {
+    void periodicReconciliationRecoversMarkersEvenWithoutCorrection() throws IOException {
         String source = Files.readString(PLUGIN_SOURCE);
+        int start = source.indexOf("private void reconcileAfkState()");
+        int end = source.indexOf("private boolean enforceAfkLock(", start);
+        String reconcileMethod = source.substring(start, end);
 
-        int refreshStart = source.indexOf("private void refreshAfkDisplay(Player player, AfkState state)");
-        int refreshEnd = source.indexOf("private void removeAfkDisplay(AfkState state)", refreshStart);
-        String refreshMethod = source.substring(refreshStart, refreshEnd);
+        assertTrue(reconcileMethod.contains("settings.nametagIndicatorEnabled()"));
+        assertTrue(reconcileMethod.contains("AfkTiming.isDue(now, state.nextDisplayCheckNanos)"),
+                "marker health checks must be scheduled rather than running every tick");
+        assertTrue(reconcileMethod.contains("refreshAfkDisplay(player, state);"),
+                "stationary players must get recovery without a correction teleport");
+    }
 
-        assertTrue(
-                refreshMethod.contains("textDisplay.getWorld().equals(player.getWorld())"),
-                "a correction across worlds must not try to reattach a stale display from the old world"
-        );
-        assertTrue(
-                refreshMethod.contains("player.getPassengers().contains(textDisplay) || player.addPassenger(textDisplay)"),
-                "a detached same-world marker must be reattached when possible"
-        );
-        assertTrue(
-                refreshMethod.indexOf("existing.remove();")
-                        < refreshMethod.indexOf("state.afkDisplayEntityId = createAfkDisplay(player).getUniqueId();"),
-                "a stale or unattachable marker must be removed before a replacement is created"
-        );
+    @Test
+    void recoveryRequiresSameWorldValidMarkerAndLiveSession() throws IOException {
+        String source = Files.readString(PLUGIN_SOURCE);
+        int start = source.indexOf("private void refreshAfkDisplay(Player player, AfkState state)");
+        int end = source.indexOf("private void removeAfkDisplay(AfkState state)", start);
+        String refreshMethod = source.substring(start, end);
+
+        assertTrue(refreshMethod.contains("textDisplay.isValid()"));
+        assertTrue(refreshMethod.contains("textDisplay.getWorld().equals(player.getWorld())"));
+        assertTrue(refreshMethod.contains("return player.addPassenger(marker);"));
+        assertTrue(refreshMethod.contains("return player.getPassengers().contains(marker);"));
+        assertTrue(refreshMethod.contains("return isCurrentAfkState(playerId, state)"));
+        assertTrue(refreshMethod.contains("AfkTiming.isDue(now, state.nextDisplayRetryNanos)"),
+                "failed marker attachments must not be retried every correction tick");
+        assertTrue(refreshMethod.contains("state.displayRecoveryInProgress"),
+                "synchronous spawn or mount events must not nest recovery for the same session");
+    }
+
+    @Test
+    void cleanupClearsTrackedIdAndRetryDeadlines() throws IOException {
+        String source = Files.readString(PLUGIN_SOURCE);
+        int start = source.indexOf("private void removeAfkDisplay(AfkState state)");
+        int end = source.indexOf("private boolean loadAndValidateConfig()", start);
+        String removeMethod = source.substring(start, end);
+
+        assertTrue(removeMethod.indexOf("state.afkDisplayEntityId = null;")
+                < removeMethod.indexOf("display.remove();"),
+                "clear ownership before entity removal can trigger events");
+        assertTrue(removeMethod.contains("state.nextDisplayCheckNanos = AfkTiming.NO_DEADLINE;"));
+        assertTrue(removeMethod.contains("state.nextDisplayRetryNanos = AfkTiming.NO_DEADLINE;"));
+        assertTrue(removeMethod.contains("display.remove();"));
     }
 }

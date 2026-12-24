@@ -9,6 +9,10 @@ case "$PAPER_CHANNEL" in
     ALPHA|BETA|STABLE) ;;
     *) echo "Invalid Paper channel: $PAPER_CHANNEL" >&2; exit 2 ;;
 esac
+if [[ ! "$PAPER_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "Invalid Paper version: $PAPER_VERSION" >&2
+    exit 2
+fi
 if [[ ! "$PAPER_BUILD" =~ ^[0-9]+$ ]]; then
     echo "Invalid Paper build: $PAPER_BUILD" >&2
     exit 2

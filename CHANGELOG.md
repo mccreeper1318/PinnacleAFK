@@ -2,20 +2,23 @@
 
 All notable changes to PinnacleAFK are documented in this file.
 
-## 26.4-1.2.1
+## 26.4.1-1.2.1
 
 ### Changed
 
 - Prepared Paper 26.4 compatibility while retaining the Paper 26.3 minimum API and Java 25 (#75).
 - Added dual-version compilation, regression tests and runtime smoke checks for the same JAR (#75).
+- Expanded runtime compatibility checks to Paper 26.3 stable, 26.4 alpha build 71 and 26.4.1 beta build 90 using the same JAR (#81).
+- Added patch-level Minecraft release tag support, including `26.4.1-1.2.1-beta.1`, with regression coverage (#81).
 
 ### Fixed
 
 - Raised the above-head AFK marker to prevent clipping into player heads (#77).
+- Missing, invalid or detached AFK markers now recover during normal AFK sessions, including stationary players; failed attachments are cleaned up with rate-limited retries (#81).
 
 ### Dependencies
 
-- Updated the Paper API development pin to `26.4.build.65-alpha` pending a stable build (#75).
+- Updated the Paper API development pin from `26.4.build.65-alpha` to `26.4.1.build.90-beta` while retaining the Paper 26.3 minimum compile/test baseline (#75, #81).
 
 - Updated Gradle wrapper from `9.8.0` to `9.9.3` (#74).
 
