@@ -21,6 +21,7 @@ All notable changes to PinnacleAFK are documented in this file.
 - Updated the Paper API development pin from `26.4.build.65-alpha` to `26.4.1.build.90-beta` while retaining the Paper 26.3 minimum compile/test baseline (#75, #81).
 
 - Updated Gradle wrapper from `9.8.0` to `9.9.3` (#74).
+- Updated Gradle wrapper from `9.9.3` to `9.9.4` (#80).
 
 ## 26.3-1.2.0
 
