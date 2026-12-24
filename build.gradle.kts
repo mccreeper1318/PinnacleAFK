@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "com.pinnaclesmp"
-version = "26.4-1.2.1"
+version = "26.4.1-1.2.1"
 
 repositories {
     mavenCentral()
@@ -11,7 +11,7 @@ repositories {
 }
 
 // CI also overrides this pin to compile and test against the minimum supported API.
-val paperApiVersion = providers.gradleProperty("paperApiVersion").orElse("26.4.build.65-alpha")
+val paperApiVersion = providers.gradleProperty("paperApiVersion").orElse("26.4.1.build.90-beta")
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:${paperApiVersion.get()}")

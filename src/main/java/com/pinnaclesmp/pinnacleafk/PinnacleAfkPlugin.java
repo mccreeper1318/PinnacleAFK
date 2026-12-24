@@ -74,6 +74,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
+    private static final int DISPLAY_CHECK_INTERVAL_SECONDS = 1;
     private static final String LEGACY_SHARED_AFK_TEAM_NAME = "pinnacleafk";
     private static final Pattern LEGACY_PER_PLAYER_AFK_TEAM_NAME = Pattern.compile("^pafk_[0-9a-f]{11}$");
 
@@ -111,7 +112,13 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
                 setAfk(player, false, false);
             }
         }
+        // Defensive cleanup for any session whose player was no longer online.
+        // Retire those sessions before removing their markers.
+        List<AfkState> remainingStates = List.copyOf(afkPlayers.values());
         afkPlayers.clear();
+        for (AfkState state : remainingStates) {
+            removeAfkDisplay(state);
+        }
         lastToggleNanos.clear();
         lastActivityNanos.clear();
         lastObservedLocations.clear();
@@ -616,6 +623,9 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
 
         reconcilePlayerListName(player, state);
         refreshAfkDisplay(player, state);
+        if (!isCurrentAfkState(player.getUniqueId(), state)) {
+            return;
+        }
         configureProtection(player, state, enteredAtNanos, notify);
 
         if (notify) {
@@ -740,6 +750,12 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             }
 
             reconcilePlayerListName(player, state);
+            if (isCurrentAfkState(playerId, state)
+                    && settings.nametagIndicatorEnabled()
+                    && (state.nextDisplayCheckNanos == AfkTiming.NO_DEADLINE
+                    || AfkTiming.isDue(now, state.nextDisplayCheckNanos))) {
+                refreshAfkDisplay(player, state);
+            }
         }
     }
 
@@ -835,6 +851,9 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         }
 
         refreshAfkDisplay(player, state);
+        if (!isCurrentAfkState(playerId, state)) {
+            return false;
+        }
         player.setVelocity(new org.bukkit.util.Vector(0.0D, 0.0D, 0.0D));
         return true;
     }
@@ -1124,7 +1143,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         Location displayLocation = player.getLocation().clone();
         Component marker = afkMarker(player);
 
-        TextDisplay display = player.getWorld().spawn(displayLocation, TextDisplay.class, spawnedDisplay -> {
+        return player.getWorld().spawn(displayLocation, TextDisplay.class, spawnedDisplay -> {
             spawnedDisplay.text(marker);
 
             positionAfkDisplay(spawnedDisplay);
@@ -1139,9 +1158,6 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             spawnedDisplay.setPersistent(false);
             spawnedDisplay.setSilent(true);
         });
-
-        player.addPassenger(display);
-        return display;
     }
 
     private void positionAfkDisplay(TextDisplay display) {
@@ -1157,39 +1173,120 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
     }
 
     private void refreshAfkDisplay(Player player, AfkState state) {
+        UUID playerId = player.getUniqueId();
+        if (!isCurrentAfkState(playerId, state)) {
+            return;
+        }
         if (!settings.nametagIndicatorEnabled()) {
             removeAfkDisplay(state);
             return;
         }
 
-        Entity existing = state.afkDisplayEntityId == null
-                ? null
-                : Bukkit.getEntity(state.afkDisplayEntityId);
-        if (existing instanceof TextDisplay textDisplay
-                && textDisplay.getWorld().equals(player.getWorld())) {
-            textDisplay.text(afkMarker(player));
-            if (player.getPassengers().contains(textDisplay) || player.addPassenger(textDisplay)) {
-                positionAfkDisplay(textDisplay);
-                return;
-            }
-        }
-
-        if (existing != null) {
-            existing.remove();
-        }
-        state.afkDisplayEntityId = createAfkDisplay(player).getUniqueId();
-    }
-
-    private void removeAfkDisplay(AfkState state) {
-        if (state.afkDisplayEntityId == null) {
+        long now = System.nanoTime();
+        if (state.displayRecoveryInProgress
+                || (state.nextDisplayRetryNanos != AfkTiming.NO_DEADLINE
+                && !AfkTiming.isDue(now, state.nextDisplayRetryNanos))) {
             return;
         }
 
-        Entity display = Bukkit.getEntity(state.afkDisplayEntityId);
-        if (display != null) {
-            display.remove();
+        // Healthy displays are checked once per second even without movement.
+        // Failed attachments are also throttled, including repeated corrections.
+        state.nextDisplayCheckNanos = AfkTiming.deadlineFrom(now, DISPLAY_CHECK_INTERVAL_SECONDS);
+        state.displayRecoveryInProgress = true;
+        try {
+            Entity existing = state.afkDisplayEntityId == null
+                    ? null
+                    : Bukkit.getEntity(state.afkDisplayEntityId);
+            Entity recovered = AfkDisplayRecovery.recover(existing, new AfkDisplayRecovery.Operations<Entity>() {
+                @Override
+                public boolean isCurrent() {
+                    return isCurrentAfkState(playerId, state)
+                            && settings.nametagIndicatorEnabled();
+                }
+
+                @Override
+                public boolean isUsable(Entity marker) {
+                    return marker instanceof TextDisplay textDisplay
+                            && textDisplay.isValid()
+                            && textDisplay.getWorld().equals(player.getWorld());
+                }
+
+                @Override
+                public boolean isAttached(Entity marker) {
+                    return player.getPassengers().contains(marker);
+                }
+
+                @Override
+                public boolean attach(Entity marker) {
+                    return player.addPassenger(marker);
+                }
+
+                @Override
+                public Entity spawn() {
+                    return createAfkDisplay(player);
+                }
+
+                @Override
+                public void refresh(Entity marker) {
+                    TextDisplay textDisplay = (TextDisplay) marker;
+                    Component text = afkMarker(player);
+                    if (!Objects.equals(textDisplay.text(), text)) {
+                        textDisplay.text(text);
+                    }
+                    positionAfkDisplay(textDisplay);
+                }
+
+                @Override
+                public void remove(Entity marker) {
+                    marker.remove();
+                }
+            });
+
+            // Spawn/mount events can synchronously deactivate or replace AFK state.
+            // Do not commit an entity ID into a stale session.
+            if (!isCurrentAfkState(playerId, state) || !settings.nametagIndicatorEnabled()) {
+                if (recovered != null) {
+                    recovered.remove();
+                }
+                return;
+            }
+            state.afkDisplayEntityId = recovered == null ? null : recovered.getUniqueId();
+            state.nextDisplayRetryNanos = recovered == null
+                    ? AfkTiming.deadlineFrom(System.nanoTime(), DISPLAY_CHECK_INTERVAL_SECONDS)
+                    : AfkTiming.NO_DEADLINE;
+            if (recovered != null) {
+                state.displayRecoveryWarningLogged = false;
+            } else {
+                state.nextDisplayCheckNanos = state.nextDisplayRetryNanos;
+            }
+        } catch (RuntimeException exception) {
+            // Recovery cleans up a failed candidate before propagating an error.
+            // Avoid throwing out of the reconciliation task or logging every retry.
+            state.nextDisplayRetryNanos = AfkTiming.deadlineFrom(
+                    System.nanoTime(), DISPLAY_CHECK_INTERVAL_SECONDS);
+            state.nextDisplayCheckNanos = state.nextDisplayRetryNanos;
+            if (!state.displayRecoveryWarningLogged) {
+                getLogger().warning("Could not recover AFK display for " + player.getName()
+                        + ": " + exception.getMessage());
+                state.displayRecoveryWarningLogged = true;
+            }
+        } finally {
+            state.displayRecoveryInProgress = false;
         }
+    }
+
+    private void removeAfkDisplay(AfkState state) {
+        UUID displayId = state.afkDisplayEntityId;
         state.afkDisplayEntityId = null;
+        state.nextDisplayCheckNanos = AfkTiming.NO_DEADLINE;
+        state.nextDisplayRetryNanos = AfkTiming.NO_DEADLINE;
+        state.displayRecoveryWarningLogged = false;
+        if (displayId != null) {
+            Entity display = Bukkit.getEntity(displayId);
+            if (display != null) {
+                display.remove();
+            }
+        }
     }
 
     private boolean loadAndValidateConfig() {
@@ -1380,6 +1477,10 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         private Component originalPlayerListName;
         private Component appliedPlayerListName;
         private UUID afkDisplayEntityId;
+        private long nextDisplayCheckNanos = AfkTiming.NO_DEADLINE;
+        private long nextDisplayRetryNanos = AfkTiming.NO_DEADLINE;
+        private boolean displayRecoveryInProgress = false;
+        private boolean displayRecoveryWarningLogged = false;
         private long protectionDeadlineNanos = AfkTiming.NO_DEADLINE;
         private boolean restoreDefaultPlayerListName = false;
         private boolean tabIndicatorApplied = false;

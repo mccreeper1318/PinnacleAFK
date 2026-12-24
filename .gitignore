@@ -41,3 +41,6 @@ replay_pid*
 # Operating-system files
 .DS_Store
 Thumbs.db
+
+# Python release-validation test cache
+__pycache__/

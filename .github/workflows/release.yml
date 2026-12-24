@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing GitHub release tag to build (for example 26.4-1.2.1-beta.1)
+        description: Existing GitHub release tag to build (for example 26.4.1-1.2.1-beta.1)
         required: true
         type: string
 
@@ -51,75 +51,20 @@ jobs:
         id: version
         shell: bash
         run: |
-          RAW_TAG="$RELEASE_TAG"
-          VERSION="$RAW_TAG"
-
-          if [[ "$VERSION" == v.* ]]; then
-            VERSION="${VERSION#v.}"
-          elif [[ "$VERSION" == v* ]]; then
-            VERSION="${VERSION#v}"
-          fi
-
-          # Stable example: 26.4-1.2.1
-          # Supported prerelease examples:
-          #   26.4-1.2.1-alpha.1
-          #   26.4-1.2.1-beta.1
-          #   26.4-1.2.1-rc.1
-          if [[ "$VERSION" =~ ^([0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc)\.([0-9]+))?$ ]]; then
-            BASE_VERSION="${BASH_REMATCH[1]}"
-            PRERELEASE_LABEL="${BASH_REMATCH[3]:-}"
-            PRERELEASE_NUMBER="${BASH_REMATCH[4]:-}"
-          else
-            echo "Invalid PinnacleAFK release tag: $RAW_TAG"
-            echo "Expected a stable tag such as 26.4-1.2.1 or a prerelease tag such as 26.4-1.2.1-beta.1."
-            echo "Optional v/v. prefixes are also accepted."
-            exit 1
-          fi
-
-          TAG_IS_PRERELEASE=false
-          if [[ -n "$PRERELEASE_LABEL" ]]; then
-            TAG_IS_PRERELEASE=true
-            echo "Prerelease tag detected: ${PRERELEASE_LABEL}.${PRERELEASE_NUMBER}"
-          fi
-
-          RELEASE_IS_PRERELEASE="$(
-            gh release view "$RAW_TAG" \
-              --json isPrerelease \
-              --jq '.isPrerelease'
-          )"
-
-          if [[ "$TAG_IS_PRERELEASE" != "$RELEASE_IS_PRERELEASE" ]]; then
-            echo "The tag version and GitHub release type do not match."
-            echo "Tag: $RAW_TAG"
-            echo "Tag indicates prerelease: $TAG_IS_PRERELEASE"
-            echo "GitHub release is prerelease: $RELEASE_IS_PRERELEASE"
-            exit 1
-          fi
-
           PROJECT_VERSION="$(
             sed -nE \
               's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' \
               build.gradle.kts \
               | head -n 1
           )"
-
-          if [[ -z "$PROJECT_VERSION" ]]; then
-            echo "Could not read the project version from build.gradle.kts."
-            exit 1
-          fi
-
-          if [[ "$PROJECT_VERSION" != "$BASE_VERSION" ]]; then
-            echo "Release tag base version does not match the Gradle project version."
-            echo "Release version: $VERSION"
-            echo "Base version:    $BASE_VERSION"
-            echo "Project version: $PROJECT_VERSION"
-            exit 1
-          fi
-
-          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "base_version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$TAG_IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          RELEASE_IS_PRERELEASE="$(
+            gh release view --json isPrerelease --jq '.isPrerelease' -- "$RELEASE_TAG"
+          )"
+          python3 scripts/release_version.py \
+            --tag="$RELEASE_TAG" \
+            --project-version="$PROJECT_VERSION" \
+            --github-prerelease="$RELEASE_IS_PRERELEASE" \
+            --output="$GITHUB_OUTPUT"
 
       - name: Apply release version to Gradle build
         shell: bash
@@ -146,6 +91,9 @@ jobs:
 
           path.write_text(updated, encoding="utf-8")
           PY
+
+      - name: Test release version validation
+        run: python3 -m unittest discover -s scripts -p "test_*.py"
 
       - name: Verify Paper 26.3 compatibility
         run: ./gradlew --no-daemon clean test -PpaperApiVersion=26.3.build.178-stable
@@ -222,9 +170,16 @@ jobs:
       - name: Smoke test on Paper 26.4 alpha
         env:
           PAPER_VERSION: "26.4"
-          PAPER_BUILD: "65"
+          PAPER_BUILD: "71"
           PAPER_CHANNEL: ALPHA
         run: bash scripts/smoke-test-paper.sh "${{ steps.package.outputs.jar }}" build/paper-smoke-26.4
+
+      - name: Smoke test on Paper 26.4.1 beta
+        env:
+          PAPER_VERSION: "26.4.1"
+          PAPER_BUILD: "90"
+          PAPER_CHANNEL: BETA
+        run: bash scripts/smoke-test-paper.sh "${{ steps.package.outputs.jar }}" build/paper-smoke-26.4.1
 
       - name: Upload release files
         shell: bash

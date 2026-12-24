@@ -21,10 +21,12 @@ PinnacleAFK is a Paper plugin that gives players a simple `/afk` command with cl
 ## Requirements
 
 - Paper 26.3 stable (minimum supported API: `26.3`).
-- Paper 26.4 compatibility is under development and experimental until stable Paper and live-player validation are complete.
+- Paper 26.4 (alpha build 71) and 26.4.1 (beta build 90): experimental targets pending stable Paper and live-player validation.
 - Java 25.
 
-The same JAR is intended for both versions; no configuration migration is required for this compatibility update. CI checks compilation and tests against both APIs and starts the same packaged JAR on both server versions.
+The same JAR is intended for all three Paper versions; no configuration migration is required. CI compiles and tests against the minimum Paper 26.3 API and the Paper 26.4.1 beta API, then starts the same packaged JAR on 26.3 stable, 26.4 alpha and 26.4.1 beta.
+
+For Beta 1, the release tag is `26.4.1-1.2.1-beta.1`; the matching stable base version is `26.4.1-1.2.1`. Prerelease tags must be published as GitHub prereleases.
 
 ## Installation
 
