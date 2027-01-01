@@ -72,6 +72,9 @@ fi
 
 curl -fL -H "User-Agent: $USER_AGENT" "$PAPER_URL" -o "$WORK_DIR/paper.jar"
 cp "$PLUGIN_JAR" "$WORK_DIR/plugins/"
+if [[ -n "${API_PROBE:-}" ]]; then
+    cp "$API_PROBE" "$WORK_DIR/plugins/"
+fi
 printf 'eula=true\n' > "$WORK_DIR/eula.txt"
 cat > "$WORK_DIR/server.properties" <<'EOF'
 online-mode=false
@@ -137,6 +140,12 @@ fi
 
 if grep -Eq 'Error occurred while enabling PinnacleAFK|Could not load .*PinnacleAFK|Exception.*PinnacleAFK' "$SERVER_LOG"; then
     echo "PinnacleAFK reported an error during startup." >&2
+    cat "$SERVER_LOG" >&2
+    exit 1
+fi
+
+if [[ -n "${API_PROBE:-}" ]] && ! grep -Fq "Shared PinnacleAFK API identity verified" "$SERVER_LOG"; then
+    echo "The compile-only consumer did not resolve the provider's API classes." >&2
     cat "$SERVER_LOG" >&2
     exit 1
 fi

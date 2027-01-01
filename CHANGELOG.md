@@ -4,6 +4,10 @@ All notable changes to PinnacleAFK are documented in this file.
 
 ## 26.4.1-1.3.0 (unreleased)
 
+### Added
+
+- Added the PinnacleAFK 1.0.0 Java API for optional integrations, with a separate compile-only JAR and SHA-256 checksum for developers (#84).
+
 ### Changed
 
 - Centralized AFK entry and exit tracking so delayed callbacks from a previous session or connection cannot clear a newer session or reset its activity timer (#83).

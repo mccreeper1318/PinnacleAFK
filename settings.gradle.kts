@@ -6,3 +6,4 @@ pluginManagement {
 }
 
 rootProject.name = "PinnacleAFK"
+include("pinnacleafk-api")
