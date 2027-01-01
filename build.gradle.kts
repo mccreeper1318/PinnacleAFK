@@ -13,7 +13,15 @@ repositories {
 // CI also overrides this pin to compile and test against the minimum supported API.
 val paperApiVersion = providers.gradleProperty("paperApiVersion").orElse("26.4.1.build.90-beta")
 
+// Resolve just the API JAR for embedding. Never unpack the Paper classpath.
+val embeddedApi = configurations.create("embeddedApi") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
 dependencies {
+    implementation(project(":pinnacleafk-api"))
+    add(embeddedApi.name, project(":pinnacleafk-api"))
     compileOnly("io.papermc.paper:paper-api:${paperApiVersion.get()}")
 
     testImplementation("io.papermc.paper:paper-api:${paperApiVersion.get()}")
@@ -46,4 +54,9 @@ tasks.processResources {
 
 tasks.jar {
     archiveBaseName.set("PinnacleAFK")
+    dependsOn(embeddedApi)
+    from({ zipTree(embeddedApi.singleFile) }) {
+        include("com/pinnaclesmp/pinnacleafk/api/**")
+    }
+    duplicatesStrategy = DuplicatesStrategy.FAIL
 }

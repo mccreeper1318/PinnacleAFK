@@ -92,14 +92,25 @@ jobs:
           path.write_text(updated, encoding="utf-8")
           PY
 
-      - name: Test release version validation
+      - name: Test release and API validation
         run: python3 -m unittest discover -s scripts -p "test_*.py"
 
       - name: Verify Paper 26.3 compatibility
-        run: ./gradlew --no-daemon clean test -PpaperApiVersion=26.3.build.178-stable
+        run: |
+          ./gradlew --no-daemon --no-build-cache clean test :pinnacleafk-api:jar -PpaperApiVersion=26.3.build.178-stable
+          cp pinnacleafk-api/build/libs/pinnacleafk-api-1.0.0.jar "$RUNNER_TEMP/first-api.jar"
 
       - name: Build and test plugin
-        run: ./gradlew --no-daemon clean build
+        run: ./gradlew --no-daemon --no-build-cache clean build
+
+      - name: Verify reproducibility, API lock and consumer packaging
+        shell: bash
+        run: |
+          API=pinnacleafk-api/build/libs/pinnacleafk-api-1.0.0.jar
+          cmp "$RUNNER_TEMP/first-api.jar" "$API"
+          python3 scripts/verify_api.py "$API" \
+            "build/libs/PinnacleAFK-${{ steps.version.outputs.version }}.jar" \
+            pinnacleafk-api/build/fixture/consumer.jar pinnacleafk-api/1.0.0.sha256
 
       - name: Verify and stage release files
         id: package
@@ -174,12 +185,16 @@ jobs:
           PAPER_CHANNEL: ALPHA
         run: bash scripts/smoke-test-paper.sh "${{ steps.package.outputs.jar }}" build/paper-smoke-26.4
 
-      - name: Smoke test on Paper 26.4.1 beta
+      - name: Smoke test on Paper 26.4.1 beta with compile-only API consumer
         env:
+          API_PROBE: pinnacleafk-api/build/fixture/consumer.jar
           PAPER_VERSION: "26.4.1"
           PAPER_BUILD: "90"
           PAPER_CHANNEL: BETA
         run: bash scripts/smoke-test-paper.sh "${{ steps.package.outputs.jar }}" build/paper-smoke-26.4.1
+
+      - name: Publish immutable API assets
+        run: bash scripts/publish-api.sh "$RELEASE_TAG" pinnacleafk-api/build/libs/pinnacleafk-api-1.0.0.jar
 
       - name: Upload release files
         shell: bash
@@ -197,4 +212,13 @@ jobs:
           path: |
             ${{ steps.package.outputs.jar }}
             ${{ steps.package.outputs.checksum }}
+          if-no-files-found: error
+
+      - name: Save standalone API and checksum
+        uses: actions/upload-artifact@v7
+        with:
+          name: pinnacleafk-api-1.0.0
+          path: |
+            pinnacleafk-api/build/libs/pinnacleafk-api-1.0.0.jar
+            pinnacleafk-api/build/libs/pinnacleafk-api-1.0.0.jar.sha256
           if-no-files-found: error
