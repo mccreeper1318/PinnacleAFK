@@ -2,6 +2,12 @@
 
 All notable changes to PinnacleAFK are documented in this file.
 
+## 26.4.1-1.3.0 (unreleased)
+
+### Changed
+
+- Centralized AFK entry and exit tracking so delayed callbacks from a previous session or connection cannot clear a newer session or reset its activity timer (#83).
+
 ## 26.4.1-1.2.1
 
 ### Changed

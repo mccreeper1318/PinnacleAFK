@@ -1,5 +1,6 @@
 package com.pinnaclesmp.pinnacleafk;
 
+import com.pinnaclesmp.pinnacleafk.AfkSessionState.Cause;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -70,7 +71,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
@@ -78,9 +78,9 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
     private static final String LEGACY_SHARED_AFK_TEAM_NAME = "pinnacleafk";
     private static final Pattern LEGACY_PER_PLAYER_AFK_TEAM_NAME = Pattern.compile("^pafk_[0-9a-f]{11}$");
 
-    private final Map<UUID, AfkState> afkPlayers = new HashMap<>();
-    private final Map<UUID, Long> lastToggleNanos = new HashMap<>();
-    private final Map<UUID, Long> lastActivityNanos = new ConcurrentHashMap<>();
+    private AfkTransitionController<AfkState> transitions;
+    private Map<UUID, AfkState> afkPlayers;
+    private final AfkConnections<Player> connections = new AfkConnections<>();
     private final Map<UUID, Location> lastObservedLocations = new HashMap<>();
     private final Map<UUID, AfkCorrectionTeleport> afkCorrectionTeleports = new HashMap<>();
     private final LegacyComponentSerializer legacy = LegacyComponentSerializer.legacyAmpersand();
@@ -90,11 +90,16 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
 
     @Override
     public void onEnable() {
+        transitions = new AfkTransitionController<>(this::onCommittedChange);
+        afkPlayers = transitions.states();
         if (!loadAndValidateConfig()) {
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
         cleanupLegacyAfkTeams();
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            connections.join(player.getUniqueId(), player, System.nanoTime());
+        }
 
         Bukkit.getPluginManager().registerEvents(this, this);
         registerCommand("afk");
@@ -107,20 +112,11 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         stopAfkReconcileTask();
         stopAutomaticAfkTask();
 
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            if (isAfk(player)) {
-                setAfk(player, false, false);
-            }
+        transitions.drain();
+        for (AfkState state : List.copyOf(afkPlayers.values())) {
+            leaveAfk(state, Cause.PLUGIN_DISABLE, false);
         }
-        // Defensive cleanup for any session whose player was no longer online.
-        // Retire those sessions before removing their markers.
-        List<AfkState> remainingStates = List.copyOf(afkPlayers.values());
-        afkPlayers.clear();
-        for (AfkState state : remainingStates) {
-            removeAfkDisplay(state);
-        }
-        lastToggleNanos.clear();
-        lastActivityNanos.clear();
+        connections.clear();
         lastObservedLocations.clear();
         afkCorrectionTeleports.clear();
     }
@@ -146,10 +142,11 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             return true;
         }
 
-        setAfk(player, enteringAfk, true);
-        if (isAfk(player) == enteringAfk && settings.toggleCooldownSeconds() > 0) {
-            lastToggleNanos.put(player.getUniqueId(), System.nanoTime());
-        }
+        boolean changed = enteringAfk
+                ? enterAfk(player, Cause.MANUAL)
+                : leaveAfk(stateFor(player), Cause.MANUAL, true);
+        connections.commitToggle(player.getUniqueId(), player, changed && isAfk(player) == enteringAfk,
+                settings.toggleCooldownSeconds(), System.nanoTime());
         return true;
     }
 
@@ -184,7 +181,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             return;
         }
 
-        AfkState state = afkPlayers.get(player.getUniqueId());
+        AfkState state = stateFor(player);
         if (state == null) {
             if (!samePosition(event.getFrom(), to)
                     || AfkMovement.viewChanged(
@@ -251,7 +248,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
 
             // A world change that bypassed the cancellable teleport events cannot safely
             // retain a lock location from the previous world.
-            setAfk(player, false, true);
+            leaveAfk(stateFor(player), Cause.WORLD_CHANGE, true);
         } else {
             recordActivity(player);
         }
@@ -259,19 +256,26 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerDeath(PlayerDeathEvent event) {
-        clearAfkState(event.getEntity());
+        leaveAfk(stateFor(event.getEntity()), Cause.DEATH, false);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerRespawn(PlayerRespawnEvent event) {
         // Failsafe for deaths or respawns initiated by other plugins outside the normal lifecycle.
-        clearAfkState(event.getPlayer());
+        leaveAfk(stateFor(event.getPlayer()), Cause.RESPAWN, false);
         recordActivity(event.getPlayer());
     }
 
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
-        recordActivity(event.getPlayer());
+        Player player = event.getPlayer();
+        UUID id = player.getUniqueId();
+        if (!connections.current(id, player)) {
+            connections.join(id, player, System.nanoTime());
+            afkCorrectionTeleports.remove(id);
+            leaveAfk(afkPlayers.get(id), Cause.SESSION_CLEANUP, false);
+        }
+        recordActivity(player);
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -285,7 +289,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
     public void onAsyncChat(AsyncChatEvent event) {
         // AsyncChatEvent can run away from the server thread, so only update the
         // thread-safe activity clock here. AFK state is evaluated by the main-thread scan.
-        lastActivityNanos.put(event.getPlayer().getUniqueId(), System.nanoTime());
+        connections.activity(event.getPlayer().getUniqueId(), event.getPlayer(), System.nanoTime());
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
@@ -428,7 +432,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             return;
         }
 
-        AfkState state = afkPlayers.get(player.getUniqueId());
+        AfkState state = stateFor(player);
         if (state == null) {
             return;
         }
@@ -443,16 +447,20 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
-        UUID playerId = player.getUniqueId();
-        lastToggleNanos.remove(playerId);
-        if (isAfk(player)) {
-            setAfk(player, false, false);
+        // Retire the connection first so nested callbacks cannot re-enter or recreate activity.
+        if (retireConnection(player)) {
+            leaveAfk(stateFor(player), Cause.QUIT, false);
         }
+    }
 
-        // disableAfk records activity, so this cleanup must happen afterward.
-        lastActivityNanos.remove(playerId);
+    private boolean retireConnection(Player player) {
+        UUID playerId = player.getUniqueId();
+        if (!connections.quit(playerId, player)) {
+            return false;
+        }
         lastObservedLocations.remove(playerId);
         afkCorrectionTeleports.remove(playerId);
+        return true;
     }
 
     private void registerCommand(String commandName) {
@@ -572,90 +580,111 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             return;
         }
 
-        setAfk(target, false, true);
+        leaveAfk(stateFor(target), Cause.STAFF_REMOVE, true);
         sender.sendMessage(message("messages.admin-removed", target));
     }
 
-    private void setAfk(Player player, boolean afk, boolean notify) {
-        if (afk) {
-            enableAfk(player, notify);
-        } else {
-            disableAfk(player, notify);
-        }
-    }
-
-    private void enableAfk(Player player, boolean notify) {
-        if (isAfk(player)) {
-            return;
+    private boolean enterAfk(Player player, Cause cause) {
+        UUID id = player.getUniqueId();
+        if (!connections.current(id, player) || afkPlayers.containsKey(id)
+                || !settings.allowsAfkWorld(player.getWorld().getName())) {
+            return false;
         }
 
-        if (!settings.allowsAfkWorld(player.getWorld().getName())) {
-            if (notify) {
-                player.sendMessage(message("messages.world-not-allowed", player));
-            }
-            return;
+        // Dismount can synchronously change the world, connection or AFK state.
+        boolean detached = dismountForAfk(player);
+        if (!connections.current(id, player) || afkPlayers.containsKey(id)
+                || !settings.allowsAfkWorld(player.getWorld().getName())) {
+            return false;
         }
-
-        // A mounted player can move without a reliable PlayerMoveEvent. Dismount first,
-        // then capture the lock location only after verifying the player actually detached.
-        if (!dismountForAfk(player)) {
+        if (!detached) {
             recordActivity(player);
-            if (notify) {
-                player.sendMessage(message("messages.cannot-dismount", player));
-            }
-            return;
+            player.sendMessage(message("messages.cannot-dismount", player));
+            return false;
         }
 
-        long enteredAtNanos = System.nanoTime();
-        AfkState state = new AfkState(
-                player.getLocation().clone(),
-                enteredAtNanos
-        );
-        captureOriginalPlayerListName(player, state);
+        Component beforeEntry = player.playerListName();
+        Location lock = player.getLocation().clone();
+        long now = System.nanoTime();
+        return transitions.enter(id, cause,
+                session -> new AfkState(session, player, lock, now),
+                state -> {
+                    lastObservedLocations.put(id, lock.clone());
+                    ensureAfkReconcileTask();
+                    configureProtection(player, state, now, false);
+                },
+                state -> presentEntry(player, state, beforeEntry));
+    }
 
-        afkPlayers.put(player.getUniqueId(), state);
-        lastObservedLocations.put(player.getUniqueId(), state.lockLocation.clone());
-        ensureAfkReconcileTask();
+    private void onCommittedChange(AfkTransitionController.Change change) {
+        // Keep this internal until the public event types are available.
+        getLogger().finest(() -> "AFK " + (change.entering() ? "entry " : "exit ")
+                + change.session().sessionId() + " revision " + change.revision() + " " + change.cause());
+    }
 
-        // Stop actions that began before the player entered AFK mode.
+    private void presentEntry(Player player, AfkState state, Component beforeEntry) {
+        UUID id = player.getUniqueId();
         player.clearActiveItem();
-        player.closeInventory();
-
-        reconcilePlayerListName(player, state);
-        refreshAfkDisplay(player, state);
-        if (!isCurrentAfkState(player.getUniqueId(), state)) {
+        if (!isCurrentAfkState(id, state)) {
             return;
         }
-        configureProtection(player, state, enteredAtNanos, notify);
+        player.closeInventory();
+        if (!isCurrentAfkState(id, state)) {
+            return;
+        }
 
-        if (notify) {
-            player.sendMessage(message("messages.now-afk", player));
-            broadcast(message("messages.broadcast-now-afk", player));
-            if (!state.invincible && state.protectionDeadlineNanos != AfkTiming.NO_DEADLINE) {
-                player.sendMessage(messageWithSeconds(
-                        "messages.already-protected-delay",
-                        player,
-                        settings.invincibleAfterSeconds()
-                ));
-            }
+        // Entry listeners may have withdrawn a role component. Only the new read
+        // is a restoration baseline, even if it looks like the pre-entry value.
+        Component baseline = player.playerListName();
+        if (!Objects.equals(beforeEntry, baseline)) {
+            getLogger().fine("TAB changed during AFK entry for " + id);
+        }
+        state.displayReady = true;
+        applyTabIndicator(player, state, baseline);
+        if (!isCurrentAfkState(id, state)) {
+            return;
+        }
+        refreshAfkDisplay(player, state);
+        if (!isCurrentAfkState(id, state)) {
+            return;
+        }
+
+        if (state.invincible) {
+            player.sendMessage(message("messages.invincible-now", player));
+        }
+        player.sendMessage(message("messages.now-afk", player));
+        broadcast(message("messages.broadcast-now-afk", player));
+        if (!state.invincible && state.protectionDeadlineNanos != AfkTiming.NO_DEADLINE) {
+            player.sendMessage(messageWithSeconds(
+                    "messages.already-protected-delay",
+                    player,
+                    settings.invincibleAfterSeconds()
+            ));
         }
     }
 
-    private void disableAfk(Player player, boolean notify) {
-        AfkState state = afkPlayers.remove(player.getUniqueId());
+    private boolean leaveAfk(AfkState state, Cause cause, boolean announce) {
         if (state == null) {
-            return;
+            return false;
         }
-
-        removeAfkDisplay(state);
-        removeTabIndicator(player, state);
-        recordActivity(player);
-        stopAfkReconcileTaskIfIdle();
-
-        if (notify) {
-            player.sendMessage(message("messages.no-longer-afk", player));
-            broadcast(message("messages.broadcast-no-longer-afk", player));
-        }
+        Player player = state.player;
+        UUID id = state.session.playerId();
+        return transitions.leave(state, cause, () -> {
+            // Removal from the controller invalidates ownership before entity callbacks.
+            if (cause != Cause.SESSION_CLEANUP && Bukkit.getPlayer(id) == player) {
+                removeTabIndicator(player, state);
+            }
+            removeAfkDisplay(state);
+            if (cause != Cause.PLUGIN_DISABLE && connections.current(id, player) && !afkPlayers.containsKey(id)) {
+                recordActivity(player);
+            }
+            stopAfkReconcileTaskIfIdle();
+        }, () -> {
+            if (announce && connections.current(id, player)) {
+                player.sendMessage(message("messages.no-longer-afk", player));
+                broadcast(message("messages.broadcast-no-longer-afk", player));
+            }
+        });
     }
 
     private void broadcast(Component component) {
@@ -675,7 +704,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         }
 
         long now = System.nanoTime();
-        Long lastToggle = lastToggleNanos.get(player.getUniqueId());
+        Long lastToggle = connections.lastToggle(player.getUniqueId(), player);
         if (lastToggle != null) {
             int remainingSeconds = AfkTiming.remainingWholeSeconds(
                     now,
@@ -725,15 +754,16 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
 
         // Correction failure can remove AFK state immediately, so iterate a snapshot and
         // bind every action to the exact state instance captured by that snapshot entry.
-        for (Map.Entry<UUID, AfkState> entry : List.copyOf(afkPlayers.entrySet())) {
-            UUID playerId = entry.getKey();
-            AfkState state = entry.getValue();
+        for (AfkState state : List.copyOf(afkPlayers.values())) {
+            UUID playerId = state.session.playerId();
             if (!isCurrentAfkState(playerId, state)) {
                 continue;
             }
 
             Player player = Bukkit.getPlayer(playerId);
-            if (player == null) {
+            if (player != state.player) {
+                retireConnection(state.player);
+                leaveAfk(state, Cause.SESSION_CLEANUP, false);
                 continue;
             }
 
@@ -791,16 +821,23 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
     }
 
     private boolean dismountForAfk(Player player) {
+        AfkState expected = stateFor(player);
         boolean dismounted = AfkDismount.attempt(
                 player::isInsideVehicle,
                 () -> player.leaveVehicle(),
                 () -> {
+                    if (!connections.current(player.getUniqueId(), player) || stateFor(player) != expected) {
+                        return;
+                    }
                     Entity remainingVehicle = player.getVehicle();
                     if (remainingVehicle != null) {
                         remainingVehicle.removePassenger(player);
                     }
                 }
         );
+        if (!connections.current(player.getUniqueId(), player) || stateFor(player) != expected) {
+            return false;
+        }
         player.setVelocity(new org.bukkit.util.Vector(0.0D, 0.0D, 0.0D));
         return dismounted;
     }
@@ -808,7 +845,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
     private void failAfkDismount(Player player, AfkState expectedState) {
         UUID playerId = player.getUniqueId();
         if (isCurrentAfkState(playerId, expectedState)) {
-            setAfk(player, false, true);
+            leaveAfk(expectedState, Cause.DISMOUNT_FAILED, true);
         }
     }
 
@@ -871,11 +908,11 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
                 attempt
         )) {
             // A failed correction invalidates the AFK session that requested it.
-            setAfk(player, false, true);
+            leaveAfk(expectedState, Cause.CORRECTION_FAILED, true);
             return;
         }
 
-        AfkState replacementState = afkPlayers.get(playerId);
+        AfkState replacementState = stateFor(player);
         if (replacementState == null || replacementState == expectedState) {
             return;
         }
@@ -890,7 +927,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             // World-change cleanup can be deferred while an old correction is in flight.
             // Preserve a replacement AFK state created at the actual final destination,
             // but fail closed if its lock belongs to a different position or world.
-            setAfk(player, false, true);
+            leaveAfk(replacementState, Cause.CORRECTION_FAILED, true);
         }
     }
 
@@ -901,7 +938,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
     private void handleMovingVehiclePassenger(Entity passenger) {
         if (passenger instanceof Player player) {
             UUID playerId = player.getUniqueId();
-            AfkState state = afkPlayers.get(playerId);
+            AfkState state = stateFor(player);
             if (state == null) {
                 recordActivity(player);
             } else if (!dismountForAfk(player)) {
@@ -983,9 +1020,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             return;
         }
 
-        long now = System.nanoTime();
         for (Player player : Bukkit.getOnlinePlayers()) {
-            lastActivityNanos.putIfAbsent(player.getUniqueId(), now);
             lastObservedLocations.put(player.getUniqueId(), player.getLocation().clone());
         }
 
@@ -1018,20 +1053,17 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             recordObservedActivity(player);
 
             if (!settings.allowsAfkWorld(player.getWorld().getName())) {
-                lastActivityNanos.put(player.getUniqueId(), now);
+                connections.activity(player.getUniqueId(), player, now);
                 continue;
             }
 
-            long lastActivity = lastActivityNanos.computeIfAbsent(
-                    player.getUniqueId(),
-                    ignored -> now
-            );
+            long lastActivity = connections.lastActivity(player.getUniqueId(), player, now);
             long deadline = AfkTiming.deadlineFrom(
                     lastActivity,
                     settings.automaticAfkAfterSeconds()
             );
             if (AfkTiming.isDue(now, deadline)) {
-                setAfk(player, true, true);
+                enterAfk(player, Cause.AUTOMATIC);
             }
         }
     }
@@ -1050,12 +1082,15 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
                         current.getYaw(),
                         current.getPitch()
                 )) {
-            lastActivityNanos.put(player.getUniqueId(), System.nanoTime());
+            connections.activity(player.getUniqueId(), player, System.nanoTime());
         }
     }
 
     private void recordActivity(Player player) {
-        lastActivityNanos.put(player.getUniqueId(), System.nanoTime());
+        if (!connections.current(player.getUniqueId(), player)) {
+            return;
+        }
+        connections.activity(player.getUniqueId(), player, System.nanoTime());
         lastObservedLocations.put(player.getUniqueId(), player.getLocation().clone());
     }
 
@@ -1076,16 +1111,19 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
             return;
         }
 
-        Component currentPlayerListName = player.playerListName();
-        if (!state.tabIndicatorApplied) {
-            captureOriginalPlayerListName(player, state);
-        } else if (ValueOwnership.stillOwns(currentPlayerListName, state.appliedPlayerListName)) {
+        Component current = player.playerListName();
+        if (state.tabIndicatorApplied && ValueOwnership.stillOwns(current, state.appliedPlayerListName)) {
             return;
-        } else {
-            // A value PinnacleAFK did not apply belongs to the server or another plugin.
-            captureOriginalPlayerListName(player, state);
         }
+        applyTabIndicator(player, state, current);
+    }
 
+    private void applyTabIndicator(Player player, AfkState state, Component baseline) {
+        state.originalPlayerListName = baseline;
+        state.restoreDefaultPlayerListName = usesDefaultPlayerListName(player, baseline);
+        if (!settings.tabIndicatorEnabled()) {
+            return;
+        }
         state.appliedPlayerListName = formatPlayerListName(
                 TabComponentFormatting.grayRecursively(
                         playerListNameOrUsername(player, state.originalPlayerListName)
@@ -1175,6 +1213,9 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
     private void refreshAfkDisplay(Player player, AfkState state) {
         UUID playerId = player.getUniqueId();
         if (!isCurrentAfkState(playerId, state)) {
+            return;
+        }
+        if (!state.displayReady) {
             return;
         }
         if (!settings.nametagIndicatorEnabled()) {
@@ -1341,13 +1382,15 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         for (UUID playerId : List.copyOf(afkPlayers.keySet())) {
             Player player = Bukkit.getPlayer(playerId);
             AfkState state = afkPlayers.get(playerId);
-            if (player == null || state == null) {
+            if (state == null || player != state.player) {
                 continue;
             }
 
             if (!settings.allowsAfkWorld(player.getWorld().getName())) {
-                setAfk(player, false, false);
-                player.sendMessage(message("messages.afk-cleared-world", player));
+                leaveAfk(state, Cause.CONFIG_RELOAD, false);
+                if (connections.current(playerId, player) && !isAfk(player)) {
+                    player.sendMessage(message("messages.afk-cleared-world", player));
+                }
                 continue;
             }
 
@@ -1355,8 +1398,10 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
                 configureProtection(player, state, System.nanoTime(), false);
             }
 
-            refreshTabIndicator(player, state);
-            refreshAfkDisplay(player, state);
+            if (state.displayReady) {
+                refreshTabIndicator(player, state);
+                refreshAfkDisplay(player, state);
+            }
         }
     }
 
@@ -1395,14 +1440,13 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         }
     }
 
-    private void clearAfkState(Player player) {
-        if (isAfk(player)) {
-            setAfk(player, false, false);
-        }
+    private AfkState stateFor(Player player) {
+        AfkState state = afkPlayers.get(player.getUniqueId());
+        return state != null && state.player == player ? state : null;
     }
 
     private boolean isAfk(Player player) {
-        return afkPlayers.containsKey(player.getUniqueId());
+        return stateFor(player) != null;
     }
 
     private void cancelAfkAction(Player player, Cancellable event) {
@@ -1471,7 +1515,9 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
                 && Math.abs(first.getZ() - second.getZ()) < 0.0001D;
     }
 
-    private static final class AfkState {
+    private static final class AfkState implements AfkTransitionController.Bound {
+        private final AfkSessionState session;
+        private final Player player;
         private final Location lockLocation;
         private final long enteredAtNanos;
         private Component originalPlayerListName;
@@ -1479,6 +1525,7 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         private UUID afkDisplayEntityId;
         private long nextDisplayCheckNanos = AfkTiming.NO_DEADLINE;
         private long nextDisplayRetryNanos = AfkTiming.NO_DEADLINE;
+        private boolean displayReady;
         private boolean displayRecoveryInProgress = false;
         private boolean displayRecoveryWarningLogged = false;
         private long protectionDeadlineNanos = AfkTiming.NO_DEADLINE;
@@ -1486,10 +1533,19 @@ public final class PinnacleAfkPlugin extends JavaPlugin implements Listener, Com
         private boolean tabIndicatorApplied = false;
         private boolean invincible = false;
 
+        @Override
+        public AfkSessionState session() {
+            return session;
+        }
+
         private AfkState(
+                AfkSessionState session,
+                Player player,
                 Location lockLocation,
                 long enteredAtNanos
         ) {
+            this.session = session;
+            this.player = player;
             this.lockLocation = lockLocation;
             this.enteredAtNanos = enteredAtNanos;
         }
